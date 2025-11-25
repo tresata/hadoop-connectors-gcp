@@ -32,15 +32,12 @@ import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.flogger.GoogleLogger;
-import java.io.FileInputStream;
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import com.google.gson.Gson;
+import java.io.*;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Date;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
+import java.util.*;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.apache.hadoop.conf.Configuration;
@@ -183,6 +180,30 @@ public class HadoopCredentialsConfiguration {
     return ImmutableList.<String>builder().add(keyPrefixes).add(BASE_KEY_PREFIX).build();
   }
 
+  /** Hadoop configurations to create the workload identity file using hadoop configurations. */
+  public static final HadoopConfigurationProperty<String>
+      WORKLOAD_IDENTITY_FEDERATION_UNIVERSE_DOMAIN =
+          new HadoopConfigurationProperty<>(
+              ".auth.workload.identity.federation.universe.domain", "googleapis.com");
+
+  public static final HadoopConfigurationProperty<String> WORKLOAD_IDENTITY_FEDERATION_TYPE =
+      new HadoopConfigurationProperty<>(
+          ".auth.workload.identity.federation.type", "external_account");
+  public static final HadoopConfigurationProperty<String> WORKLOAD_IDENTITY_FEDERATION_AUDIENCE =
+      new HadoopConfigurationProperty<>(".auth.workload.identity.federation.audience");
+  public static final HadoopConfigurationProperty<String>
+      WORKLOAD_IDENTITY_FEDERATION_SUBJECT_TOKEN_TYPE =
+          new HadoopConfigurationProperty<>(
+              ".auth.workload.identity.federation.subject.token.type",
+              "urn:ietf:params:oauth:token-type:jwt");
+  public static final HadoopConfigurationProperty<String> WORKLOAD_IDENTITY_FEDERATION_TOKEN_URL =
+      new HadoopConfigurationProperty<>(
+          ".auth.workload.identity.federation.token.url", "https://sts.googleapis.com/v1/token");
+  public static final HadoopConfigurationProperty<String>
+      WORKLOAD_IDENTITY_FEDERATION_CREDENTIAL_SOURCE_FILE =
+          new HadoopConfigurationProperty<>(
+              ".auth.workload.identity.federation.credential.source.file",
+              "/var/run/secrets/azure/tokens/azure-identity-token");
   /**
    * Get the credentials for the configured {@link AuthenticationType}
    *
@@ -254,6 +275,57 @@ public class HadoopCredentialsConfiguration {
         try (FileInputStream fis = new FileInputStream(configFile)) {
           return ExternalAccountCredentials.fromStream(fis, transport::get);
         }
+      case WORKLOAD_IDENTITY:
+        String universeDomain =
+            WORKLOAD_IDENTITY_FEDERATION_UNIVERSE_DOMAIN
+                .withPrefixes(keyPrefixes)
+                .get(config, config::get);
+        String type =
+            WORKLOAD_IDENTITY_FEDERATION_TYPE.withPrefixes(keyPrefixes).get(config, config::get);
+        String audience =
+            WORKLOAD_IDENTITY_FEDERATION_AUDIENCE
+                .withPrefixes(keyPrefixes)
+                .get(config, config::get);
+        String subjectTokenType =
+            WORKLOAD_IDENTITY_FEDERATION_SUBJECT_TOKEN_TYPE
+                .withPrefixes(keyPrefixes)
+                .get(config, config::get);
+        String tokenUrl =
+            WORKLOAD_IDENTITY_FEDERATION_TOKEN_URL
+                .withPrefixes(keyPrefixes)
+                .get(config, config::get);
+        String credentialSourceFile =
+            WORKLOAD_IDENTITY_FEDERATION_CREDENTIAL_SOURCE_FILE
+                .withPrefixes(keyPrefixes)
+                .get(config, config::get);
+          Objects.requireNonNull(audience, "audience missing!");
+          Objects.requireNonNull(type, "type missing!");
+          Objects.requireNonNull(subjectTokenType, "subject_token_type missing!");
+          Objects.requireNonNull(tokenUrl, "token_url missing!");
+          Objects.requireNonNull(credentialSourceFile, "credential_source file missing!");
+
+          Map<String, Object> credentialConfig = new HashMap<>();
+        credentialConfig.put("universe_domain", universeDomain);
+        credentialConfig.put("type", type);
+        credentialConfig.put("audience", audience);
+        credentialConfig.put("subject_token_type", subjectTokenType);
+        credentialConfig.put("token_url", tokenUrl);
+
+        // Build credential_source
+        Map<String, Object> formatMap = new HashMap<>();
+        formatMap.put("type", "text");
+
+        Map<String, Object> credentialSource = new HashMap<>();
+        credentialSource.put("file", credentialSourceFile);
+        credentialSource.put("format", formatMap);
+
+        credentialConfig.put("credential_source", credentialSource);
+
+        String jsonConfig =
+            new Gson().toJson(credentialConfig); // or use your preferred JSON library
+        InputStream configStream =
+            new ByteArrayInputStream(jsonConfig.getBytes(StandardCharsets.UTF_8));
+        return ExternalAccountCredentials.fromStream(configStream, transport::get);
       case UNAUTHENTICATED:
         return null;
       default:
@@ -408,6 +480,8 @@ public class HadoopCredentialsConfiguration {
     UNAUTHENTICATED,
     /** Configures user credentials authentication */
     USER_CREDENTIALS,
+    /** Configures workload identity from hadoop properties */
+    WORKLOAD_IDENTITY
   }
 
   protected HadoopCredentialsConfiguration() {}
